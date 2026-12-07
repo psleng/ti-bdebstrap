@@ -177,7 +177,8 @@ function mkdeb() {
     # the igos-u-boot virtual package.
     #
     # Secure (UEFI Secure Boot + MPK-signed) and non-secure builds are different
-    # bootloaders, so they are different packages: u-boot-<machine>-secure also
+    # bootloaders, so they are different packages (and IGOS_FUSED, below, makes
+    # u-boot-<machine>-fused for HS-SE SoCs): u-boot-<machine>-secure also
     # Provides igos-u-boot-secure (vyos-build checks it against sign_grub) and
     # carries /usr/lib/u-boot/secure_boot. The mode comes from the marker written
     # when the BSP was built, never from the current environment.
@@ -213,6 +214,10 @@ function mkdeb() {
             fi
             TIBOOT3="${hs_se[0]}"
             SOC_TYPE=hs-se
+            # A different bootloader for different SoCs: its own package, which
+            # a vyos-build flavor names in uboot_payload when it is wanted
+            PKGNAME=u-boot-${machine}-fused
+            PROVIDES="${PROVIDES}, igos-u-boot-fused"
             echo "I: $0: boot image for fused (HS-SE) SoCs: tiboot3.bin = $(basename "$TIBOOT3")" >&2
             ;;
     esac

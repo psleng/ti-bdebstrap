@@ -192,6 +192,31 @@ function mkdeb() {
     esac
     UBOOT_DIR=usr/lib/u-boot
 
+    # SoC security type the boot image is for. binman builds every tiboot3
+    # variant (gp, hs-fs, hs = HS-SE), each signed with the same key, and links
+    # tiboot3.bin to hs-fs. IGOS_FUSED (nexus-build) is for SoCs whose MPK hash
+    # is burned (HS-SE): they run only the HS-SE TIFS, so tiboot3.bin becomes
+    # the hs variant. It must be MPK-signed with our key, not TI's dummy key.
+    SOC_TYPE=hs-fs
+    TIBOOT3="$dir/tiboot3.bin"
+    case "${IGOS_FUSED:-}" in
+        1|true|yes|on)
+            case "${UBOOT_MODE}" in
+                secure\ *mpk=ti-dummy*|nonsecure\ *)
+                    echo "E: $0: IGOS_FUSED needs a u-boot signed with our MPK; this build is '${UBOOT_MODE}'" >&2
+                    exit 1 ;;
+            esac
+            hs_se=($(ls "$dir"/tiboot3-*-hs-*.bin 2>/dev/null | grep -v -- '-hs-fs-'))
+            if [ "${#hs_se[@]}" -ne 1 ]; then
+                echo "E: $0: IGOS_FUSED: expected one HS-SE tiboot3 in $dir, found: ${hs_se[*]:-none}" >&2
+                exit 1
+            fi
+            TIBOOT3="${hs_se[0]}"
+            SOC_TYPE=hs-se
+            echo "I: $0: boot image for fused (HS-SE) SoCs: tiboot3.bin = $(basename "$TIBOOT3")" >&2
+            ;;
+    esac
+
     # Compiled U-Boot version string (e.g. 2023.04-igos-1.0), extracted from the
     # build tree so a running Linux app can tell what this package carries
     # without having to boot it and read DMI (/sys/class/dmi/id/bios_version).
@@ -227,6 +252,7 @@ function mkdeb() {
 	Description: The u-boot for ${machine} (${UBOOT_MODE%% *})
 	 machine: ${machine}
 	 build_mode: ${UBOOT_MODE}
+	 soc_type: ${SOC_TYPE}
 	 bsp_version: ${bsp_version}
 	 uboot_version: ${UBOOT_VERSION}
 	 distro: ${distro}
@@ -236,6 +262,15 @@ function mkdeb() {
     # The data
     mkdir -p $PKG/$UBOOT_DIR/platform
     cp -pr "$dir"/* $PKG/$UBOOT_DIR/platform
+
+    if [ "$SOC_TYPE" = hs-se ]; then
+        rm -f $PKG/$UBOOT_DIR/platform/tiboot3.bin
+        cp -p "$TIBOOT3" $PKG/$UBOOT_DIR/platform/tiboot3.bin
+    fi
+    # Which SoCs this boot image runs on (hs-fs: unfused, hs-se: MPK burned);
+    # staged into the ISO /boot/u-boot/ with the blobs, checked by nexus-build
+    # build_igos_prod_image.sh
+    echo "$SOC_TYPE" > $PKG/$UBOOT_DIR/soc_type
 
     # Record the compiled U-Boot version in the payload so an application can
     # read it directly:  cat /usr/lib/u-boot/uboot_version
@@ -250,7 +285,6 @@ function mkdeb() {
     # Add a single raw boot image payload built from tiboot3.bin, tispl.bin, u-boot.img
     derive_boot_layout_from_uboot_env
 
-    TIBOOT3="$dir/tiboot3.bin"
     TISPL="$dir/tispl.bin"
     UBOOTIMG="$dir/u-boot.img"
     RAW_BOOT_IMG="$PKG/$UBOOT_DIR/platform/u-boot-raw-boot-${machine}.img"

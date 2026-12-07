@@ -163,8 +163,30 @@ function uboot_build_mode() {
 }
 
 function mkdeb() {
-    # Make a .deb of u-boot
+    # Make the u-boot .deb(s) from the built blobs in $1. A u-boot signed with
+    # our MPK is packaged twice: u-boot-<machine>-secure for SoCs whose key is
+    # not burned (HS-FS) and u-boot-<machine>-fused for SoCs whose key hash is
+    # burned (HS-SE); a vyos-build flavor ships one by naming it in
+    # uboot_payload (vyos-build copies in only that u-boot package).
+    local dir="$1" mode
+    DEB_OUT_DIR=${TI_BDEBSTRAP_HOME:-${topdir}/ti-bdebstrap}
+    mkdir -p "$DEB_OUT_DIR"
+    # Keep only this build's u-boot: nexus-build links every deb here into
+    # vyos-build/packages. A leftover from another board or mode (e.g. a
+    # multi-target nightly in one tree) would end up in the image build.
+    rm -f "${DEB_OUT_DIR}"/u-boot_*.deb "${DEB_OUT_DIR}"/u-boot-*.deb
+    mkdeb_one "$dir" hs-fs
+    mode=$(cat "${uboot_mode_file}" 2>/dev/null)
+    case "$mode" in
+        secure\ *mpk=ti-dummy*) ;;
+        secure\ *) mkdeb_one "$dir" hs-se ;;
+    esac
+}
+
+function mkdeb_one() {
+    # Make one .deb of u-boot: $2 is the SoC type it boots (hs-fs or hs-se)
     dir="$1"
+    SOC_TYPE="$2"
 
     VERS=$bsp_version
     ARCH=$(dpkg-architecture -q DEB_BUILD_ARCH)
@@ -177,8 +199,8 @@ function mkdeb() {
     # the igos-u-boot virtual package.
     #
     # Secure (UEFI Secure Boot + MPK-signed) and non-secure builds are different
-    # bootloaders, so they are different packages (and IGOS_FUSED, below, makes
-    # u-boot-<machine>-fused for HS-SE SoCs): u-boot-<machine>-secure also
+    # bootloaders, so they are different packages (and the HS-SE one, below, is
+    # u-boot-<machine>-fused): u-boot-<machine>-secure also
     # Provides igos-u-boot-secure (vyos-build checks it against sign_grub) and
     # carries /usr/lib/u-boot/secure_boot. The mode comes from the marker written
     # when the BSP was built, never from the current environment.
@@ -195,32 +217,21 @@ function mkdeb() {
 
     # SoC security type the boot image is for. binman builds every tiboot3
     # variant (gp, hs-fs, hs = HS-SE), each signed with the same key, and links
-    # tiboot3.bin to hs-fs. IGOS_FUSED (nexus-build) is for SoCs whose MPK hash
-    # is burned (HS-SE): they run only the HS-SE TIFS, so tiboot3.bin becomes
-    # the hs variant. It must be MPK-signed with our key, not TI's dummy key.
-    SOC_TYPE=hs-fs
+    # tiboot3.bin to hs-fs. A SoC whose MPK hash is burned (HS-SE) runs only
+    # the HS-SE TIFS, so its package carries the hs variant as tiboot3.bin.
     TIBOOT3="$dir/tiboot3.bin"
-    case "${IGOS_FUSED:-}" in
-        1|true|yes|on)
-            case "${UBOOT_MODE}" in
-                secure\ *mpk=ti-dummy*|nonsecure\ *)
-                    echo "E: $0: IGOS_FUSED needs a u-boot signed with our MPK; this build is '${UBOOT_MODE}'" >&2
-                    exit 1 ;;
-            esac
-            hs_se=($(ls "$dir"/tiboot3-*-hs-*.bin 2>/dev/null | grep -v -- '-hs-fs-'))
-            if [ "${#hs_se[@]}" -ne 1 ]; then
-                echo "E: $0: IGOS_FUSED: expected one HS-SE tiboot3 in $dir, found: ${hs_se[*]:-none}" >&2
-                exit 1
-            fi
-            TIBOOT3="${hs_se[0]}"
-            SOC_TYPE=hs-se
-            # A different bootloader for different SoCs: its own package, which
-            # a vyos-build flavor names in uboot_payload when it is wanted
-            PKGNAME=u-boot-${machine}-fused
-            PROVIDES="${PROVIDES}, igos-u-boot-fused"
-            echo "I: $0: boot image for fused (HS-SE) SoCs: tiboot3.bin = $(basename "$TIBOOT3")" >&2
-            ;;
-    esac
+    if [ "$SOC_TYPE" = hs-se ]; then
+        hs_se=($(ls "$dir"/tiboot3-*-hs-*.bin 2>/dev/null | grep -v -- '-hs-fs-'))
+        if [ "${#hs_se[@]}" -ne 1 ]; then
+            echo "E: $0: expected one HS-SE tiboot3 in $dir, found: ${hs_se[*]:-none}" >&2
+            exit 1
+        fi
+        TIBOOT3="${hs_se[0]}"
+        # A different bootloader for different SoCs: its own package
+        PKGNAME=u-boot-${machine}-fused
+        PROVIDES="${PROVIDES}, igos-u-boot-fused"
+        echo "I: $0: ${PKGNAME} for fused (HS-SE) SoCs: tiboot3.bin = $(basename "$TIBOOT3")" >&2
+    fi
 
     # Compiled U-Boot version string (e.g. 2023.04-igos-1.0), extracted from the
     # build tree so a running Linux app can tell what this package carries
@@ -335,14 +346,7 @@ function mkdeb() {
     fakeroot dpkg-deb --build $PKG
 
     DEBPKG=${PKGNAME}_${VERS}_${ARCH}.deb
-    DEB_OUT_DIR=${TI_BDEBSTRAP_HOME:-${topdir}/ti-bdebstrap}
-    mkdir -p "$DEB_OUT_DIR"
     DST=${DEB_OUT_DIR}/$DEBPKG
-    # Keep only this build's u-boot: nexus-build links every deb here into
-    # vyos-build/packages, live-build installs all of them, and every u-boot
-    # package conflicts on igos-u-boot. A leftover from another board or mode
-    # (e.g. a multi-target nightly in one tree) would break the image build.
-    rm -f "${DEB_OUT_DIR}"/u-boot_*.deb "${DEB_OUT_DIR}"/u-boot-*.deb
     mv -f $PKG.deb $DST
     echo "I: $0: Made $(realpath $DST) from $dir"
     # lintian $DEBPKG
